@@ -18,6 +18,7 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
   const alignmentTitle = document.getElementById("alignment-title");
   const moralityMarker = document.getElementById("morality-marker");
   const zoneBadge = document.getElementById("zone-badge");
+  const sideBadge = document.getElementById("side-badge");
   const safeBadge = document.getElementById("safe-badge");
   const autosaveBadge = document.getElementById("autosave-badge");
   const questHintEl = document.getElementById("quest-hint");
@@ -134,6 +135,8 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
       spellPower: 18,
       potions: 2,
       morality: 0,
+      sides: { covenant: 0, syndicate: 0, wardens: 0 },
+      swornSide: null,
       lifesteal: false,
       atkCooldown: 0,
       spellCooldown: 0,
@@ -181,6 +184,7 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
         state = {
           ...createDefaultState(),
           ...parsed,
+          sides: { covenant: 0, syndicate: 0, wardens: 0, ...(parsed.sides || {}) },
           flags: { discoveredWaystones: { bastion: true }, ...(parsed.flags || {}) },
           consequences: parsed.consequences || [],
           lastSafeSpot: parsed.lastSafeSpot || { mapId: "bastion", x: 40.5, y: 36.5, name: "Sunhaven Fountain" }
@@ -268,6 +272,35 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
     refreshEntities();
     updateHUD();
     saveGame(true, "Consequence");
+  }
+
+  function shiftSide(sideId, delta, reason) {
+    state.sides = state.sides || { covenant: 0, syndicate: 0, wardens: 0 };
+    state.sides[sideId] = Math.max(0, Math.min(100, (state.sides[sideId] || 0) + delta));
+    const side = Story.SIDES[sideId];
+    if (side && delta !== 0) {
+      toast(`${delta > 0 ? "+" : ""}${delta} ${side.name} · ${reason}`, "decision");
+      SFX.decision();
+    }
+    updateHUD();
+    saveGame(true, "Side Standing");
+  }
+
+  function swearSide(sideId) {
+    if (state.swornSide) return;
+    const side = Story.SIDES[sideId];
+    if (!side) return;
+    state.swornSide = sideId;
+    if (sideId === "syndicate") state.atk += 4;
+    if (sideId === "wardens") {
+      state.maxHp += 15;
+      state.hp = Math.min(state.maxHp, state.hp + 15);
+    }
+    SFX.moralityGood();
+    addConsequence(`Swore allegiance to ${side.icon} ${side.name}.`);
+    toast(`Sworn to ${side.icon} ${side.name}!`, "decision");
+    refreshEntities();
+    updateHUD();
   }
 
   // Build Instanced 3D Terrain & Structures for current 80x70 region
@@ -468,6 +501,23 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
 
     const mapInfo = World.MAPS[state.mapId];
     zoneBadge.textContent = mapInfo ? mapInfo.name : state.mapId;
+    if (sideBadge) {
+      const lead = Story.getLeadingSide(state);
+      if (state.swornSide) {
+        const s = Story.SIDES[state.swornSide];
+        sideBadge.textContent = `${s.icon} ${s.name.toUpperCase()}`;
+        sideBadge.style.borderColor = s.color;
+        sideBadge.style.color = s.color;
+      } else if (lead) {
+        sideBadge.textContent = `${lead.icon} LEAN: ${lead.name.toUpperCase()}`;
+        sideBadge.style.borderColor = "#64748b";
+        sideBadge.style.color = lead.color;
+      } else {
+        sideBadge.textContent = "⚖️ UNALIGNED";
+        sideBadge.style.borderColor = "#475569";
+        sideBadge.style.color = "#e2e8f0";
+      }
+    }
     questHintEl.textContent = Story.getQuestHint(state);
     heroMesh.userData.updateAlignment(tier.kind);
   }
@@ -475,6 +525,8 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
   const storyApi = {
     toast,
     changeMorality,
+    shiftSide,
+    swearSide,
     addConsequence,
     openDialogue,
     closeDialogue,
@@ -574,7 +626,17 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
       `<div><strong>Safe Spot Anchor:</strong> ${state.lastSafeSpot?.name || "Sunhaven Fountain"}</div>` +
       `<div><strong>Last Auto-Save:</strong> ${formatSaveTime(state.lastSavedAt)}</div>`;
 
+    const sidesEl = document.getElementById("ledger-sides");
+    if (sidesEl) {
+      sidesEl.innerHTML = Object.values(Story.SIDES).map((s) => {
+        const val = Story.getSideStanding(state, s.id);
+        const sworn = state.swornSide === s.id ? " [SWORN]" : "";
+        return `<div class="side-row"><div class="side-row-head"><span>${s.icon} <strong>${s.name}</strong>${sworn}</span><span>${val}/100</span></div><div class="side-bar-bg"><div class="side-bar-fill" style="width:${val}%;background:${s.color}"></div></div></div>`;
+      }).join("");
+    }
+
     const boons = [];
+    if (state.swornSide) boons.push(`${Story.SIDES[state.swornSide].icon} ${Story.SIDES[state.swornSide].perk}`);
     if (state.flags.charter === "brynn") boons.push("Brynn's Royal Charter (+5 Attack)");
     if (state.flags.charter === "lyss") boons.push("Lyss's Royal Charter (+30 Max Will)");
     if (state.flags.boughtBlade) boons.push("Runeforged Broadsword (+5 Attack)");
@@ -700,7 +762,8 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
     spawn3DParticles(e.x, 0.8, e.y, 0xf87171, 8, 2.0);
     if (e.hp <= 0) {
       e.dead = true;
-      state.gold += e.rewardGold || 5;
+      const mult = state.swornSide === "syndicate" ? 1.3 : 1.0;
+      state.gold += Math.round((e.rewardGold || 5) * mult);
       SFX.coin();
       spawn3DParticles(e.x, 0.9, e.y, 0xfacc15, 14, 2.4);
       const em = enemyMeshes.get(e.id);
@@ -734,6 +797,8 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
       state.flags.millBattleActive = false;
       state.flags.millOutcome = "defeated";
       state.gold += 35;
+      shiftSide("covenant", 15, "Defended Weir");
+      shiftSide("wardens", 15, "Saved Watermill");
       changeMorality(12, "Defended Riverwatch Mill");
       addConsequence("Defeated Vane's Redcloaks by steel; Hob paid 35c.");
     }
@@ -836,7 +901,7 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
       const wz = -inX * sin + inZ * cos;
 
       state.facingAngle = Math.atan2(wx, wz);
-      const spd = 5.6 * dt;
+      const spd = (state.swornSide === "wardens" ? 6.4 : 5.6) * dt;
       if (canStand(state.mapId, state.px + wx * spd, state.py)) state.px += wx * spd;
       if (canStand(state.mapId, state.px, state.py + wz * spd)) state.py += wz * spd;
 

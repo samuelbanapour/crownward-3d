@@ -1,4 +1,4 @@
-const CACHE_NAME = "crownward-3d-v1";
+const CACHE_NAME = "crownward-3d-v2";
 const ASSETS = [
   "./",
   "./index.html",

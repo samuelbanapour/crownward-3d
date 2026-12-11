@@ -513,11 +513,14 @@ window.World = (() => {
       if (!f.endingReached) {
         list.push({ id: "vaelkor", name: "Regent Vaelkor", role: "Ash Regent", sprite: "malakor", x: 63.5, y: 34.5, talkId: "vaelkor", boss: true });
       }
-      if (f.sterlingSecret === "fortified") {
-        list.push({ id: "ally_guard", name: "Bastion Vanguard", role: "Sworn Ally", sprite: "guard", x: 52.5, y: 31.5, talkId: "ally_spire" });
+      if (f.sterlingSecret === "fortified" || state.swornSide === "covenant") {
+        list.push({ id: "ally_guard", name: "Bastion Vanguard", role: "Sunlit Covenant", sprite: "guard", x: 52.5, y: 31.5, talkId: "ally_spire" });
       }
-      if (f.millOutcome === "truce" || f.millOutcome === "burned") {
-        list.push({ id: "ally_raider", name: "Vane's Cutthroat", role: "Hired Steel", sprite: "bandit", x: 52.5, y: 37.5, talkId: "ally_spire" });
+      if (f.millOutcome === "truce" || f.millOutcome === "burned" || state.swornSide === "syndicate") {
+        list.push({ id: "ally_raider", name: "Vane's Cutthroat", role: "Ashen Syndicate", sprite: "bandit", x: 52.5, y: 37.5, talkId: "ally_spire" });
+      }
+      if (state.swornSide === "wardens") {
+        list.push({ id: "ally_warden", name: "Eldermist Outrider", role: "Free Wardens", sprite: "hermit", x: 51.5, y: 34.5, talkId: "ally_spire" });
       }
     }
 
