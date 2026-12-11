@@ -1,6 +1,6 @@
 // Crownward: Ashen Realms — 3D Three.js Engine, Instanced 30x World, Combat, Safe Spots & Auto-Saves
 import * as THREE from "./vendor/three.module.js";
-import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, renderPortrait } from "./textures3d.js";
+import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, renderPortrait, createSkyDome, createClouds, createHorseMount } from "./textures3d.js";
 
 (() => {
   const SAVE_KEY = "crownward_3d_save_v1";
@@ -38,33 +38,41 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
   const dialogueChoices = document.getElementById("dialogue-choices");
   const btnCloseDialogue = document.getElementById("btn-close-dialogue");
   const btnContinue = document.getElementById("btn-continue-game");
+  const btnResume = document.getElementById("btn-resume-game");
+  const savePreviewEl = document.getElementById("save-preview");
+  const selectTod = document.getElementById("select-tod");
   const btnMute = document.getElementById("btn-mute");
+  const btnMount = document.getElementById("btn-mount");
 
-  // Three.js Scene Setup (Smooth Antialiased PBR + Soft Shadows)
+  // Three.js Scene Setup (GTA-style Atmospheric Sky, Soft Shadows & PBR)
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x60a5fa);
-  scene.fog = new THREE.FogExp2(0x93c5fd, 0.024);
+  scene.fog = new THREE.FogExp2(0x93c5fd, 0.017);
 
-  const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 140);
+  const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.1, 180);
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.08;
   container.appendChild(renderer.domElement);
 
-  const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.9);
+  const skyDome = createSkyDome();
+  const cloudsGroup = createClouds();
+  scene.add(skyDome, cloudsGroup);
+
+  const hemiLight = new THREE.HemisphereLight(0xfef3c7, 0x334155, 0.85);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.3);
+  const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.45);
   sunLight.position.set(16, 28, 12);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
   sunLight.shadow.bias = -0.0005;
   sunLight.shadow.camera.near = 2;
-  sunLight.shadow.camera.far = 70;
-  const sc = 24;
+  sunLight.shadow.camera.far = 75;
+  const sc = 26;
   sunLight.shadow.camera.left = -sc;
   sunLight.shadow.camera.right = sc;
   sunLight.shadow.camera.top = sc;
@@ -72,13 +80,18 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
   scene.add(sunLight);
   scene.add(sunLight.target);
 
+  const ambientLantern = new THREE.PointLight(0xfbbf24, 0, 14);
+  scene.add(ambientLantern);
+
   const worldGroup = new THREE.Group();
   const entityGroup = new THREE.Group();
   const fxGroup = new THREE.Group();
   scene.add(worldGroup, entityGroup, fxGroup);
 
   const heroMesh = createHeroMesh();
-  scene.add(heroMesh);
+  const horseMesh = createHorseMount();
+  horseMesh.visible = false;
+  scene.add(heroMesh, horseMesh);
 
   let state = createDefaultState();
   let enemies = [];
@@ -104,9 +117,19 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
   let currentChoices = [];
   let nearbyTarget = null;
   let camYaw = 0;
+  let camPitch = 0.25;
+  let camDist = 4.9;
+  let camPosSmooth = new THREE.Vector3(40.5, 2.5, 41.5);
   let slashTimer = 0;
   let dragging = false;
   let dragLastX = 0;
+  let dragLastY = 0;
+  let mounted = false;
+  let horsePos = { mapId: "bastion", x: 37.5, y: 36.5, angle: 0 };
+  let todMode = "sunset";
+  let todPhase = 0.72;
+  let waterMesh = null;
+  let hasStarted = false;
 
   const keys = new Set();
   const touchDirs = { up: false, down: false, left: false, right: false };
@@ -206,12 +229,13 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     setTimeout(() => el.remove(), 3200);
   }
 
-  function spawn3DParticles(wx, wy, wz, color, count = 10, speed = 2.4) {
+  function spawn3DParticles(wx, wyOffset, wz, color, count = 10, speed = 2.4) {
     const geo = new THREE.SphereGeometry(0.07, 8, 8);
     const mat = new THREE.MeshBasicMaterial({ color });
+    const baseY = World.getHeightAt(state.mapId, wx, wz, state.flags);
     for (let i = 0; i < count; i++) {
       const m = new THREE.Mesh(geo, mat);
-      m.position.set(wx, wy, wz);
+      m.position.set(wx, baseY + wyOffset, wz);
       const ang = Math.random() * Math.PI * 2;
       const spd = (0.3 + Math.random() * 0.7) * speed;
       fxGroup.add(m);
@@ -306,20 +330,95 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     updateHUD();
   }
 
-  // Build Instanced 3D Terrain & Structures for current 80x70 region
+  // Build Continuous Smooth 3D Terrain Mesh + Reflective Water + Elevated Structures
   function rebuildRegion3D() {
     while (worldGroup.children.length) worldGroup.remove(worldGroup.children[0]);
     safeRings = [];
+    waterMesh = null;
     delete minimapCache[state.mapId];
 
-    const mapInfo = World.MAPS[state.mapId];
-    scene.background.setHex(mapInfo.sky);
-    scene.fog.color.setHex(mapInfo.fog);
+    const terrainBump = getBumpTexture("terrain");
+    const segX = 128;
+    const segZ = 112;
+    const terrainGeo = new THREE.PlaneGeometry(World.COLS, World.ROWS, segX, segZ);
+    terrainGeo.rotateX(-Math.PI / 2);
+    terrainGeo.translate(World.COLS / 2, 0, World.ROWS / 2);
 
+    const posAttr = terrainGeo.attributes.position;
+    const colors = new Float32Array(posAttr.count * 3);
+    const col = new THREE.Color();
+
+    const TILE_COLORS = {
+      grass: 0x457d3e,
+      grass2: 0x3b6e35,
+      flower: 0x558c44,
+      snowGrass: 0xdbeafe,
+      marshGrass: 0x3a521b,
+      dirt: 0x785536,
+      cobble: 0x7b8494,
+      darkfloor: 0x2a303f,
+      bridge: 0x8a542b,
+      boardwalk: 0x7d4c27,
+      water: 0x2d4a5e,
+      swampWater: 0x1e3818,
+      mountainWall: 0x64748b
+    };
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vz = posAttr.getZ(i);
+      const y = World.getHeightAt(state.mapId, vx, vz, state.flags);
+      posAttr.setY(i, y);
+
+      const tx = Math.max(0, Math.min(World.COLS - 1, Math.floor(vx)));
+      const tz = Math.max(0, Math.min(World.ROWS - 1, Math.floor(vz)));
+      const t = World.getTileAt(state.mapId, tx, tz, state.flags);
+      const hex = TILE_COLORS[t] || (state.mapId === "crags" ? 0xcbd5e1 : state.mapId === "bog" ? 0x365314 : state.mapId === "spire" ? 0x242834 : 0x457d3e);
+      col.setHex(hex);
+      colors[i * 3] = col.r;
+      colors[i * 3 + 1] = col.g;
+      colors[i * 3 + 2] = col.b;
+    }
+    terrainGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    terrainGeo.computeVertexNormals();
+
+    const terrainTex = getSmoothTexture(state.mapId === "crags" ? "snowGrass" : state.mapId === "spire" ? "darkfloor" : "grass");
+    terrainTex.repeat.set(24, 21);
+    terrainBump.repeat.set(24, 21);
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: terrainTex,
+      bumpMap: terrainBump,
+      bumpScale: 0.04,
+      roughness: 0.88,
+      metalness: 0.02
+    });
+    const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+    terrainMesh.receiveShadow = true;
+    worldGroup.add(terrainMesh);
+
+    // Glossy Reflective Water Plane inside carved river/bog basins
+    const wGeo = new THREE.PlaneGeometry(World.COLS, World.ROWS, 32, 28);
+    wGeo.rotateX(-Math.PI / 2);
+    wGeo.translate(World.COLS / 2, -0.22, World.ROWS / 2);
+    const wMat = new THREE.MeshStandardMaterial({
+      map: getSmoothTexture(state.mapId === "bog" ? "swampWater" : "water"),
+      color: state.mapId === "bog" ? 0x22c55e : 0x38bdf8,
+      roughness: 0.12,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.88
+    });
+    waterMesh = new THREE.Mesh(wGeo, wMat);
+    waterMesh.receiveShadow = true;
+    worldGroup.add(waterMesh);
+
+    // Scan props & bridges
     const buckets = {};
-    const addPos = (type, x, y, z = 0) => {
+    const addPos = (type, x, z) => {
       if (!buckets[type]) buckets[type] = [];
-      buckets[type].push([x, y, z]);
+      buckets[type].push([x, World.getHeightAt(state.mapId, x, z, state.flags), z]);
     };
 
     for (let y = 0; y < World.ROWS; y++) {
@@ -327,55 +426,35 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
         const t = World.getTileAt(state.mapId, x, y, state.flags);
         const cx = x + 0.5;
         const cz = y + 0.5;
-        if (t === "water" || t === "swampWater") {
-          addPos(t, cx, -0.15, cz);
-        } else if (t === "bridge" || t === "boardwalk") {
-          addPos(t === "boardwalk" ? "swampWater" : "water", cx, -0.15, cz);
-          addPos(t, cx, 0.02, cz);
-        } else {
-          // Base ground
-          let ground = "grass";
-          if (t === "snowGrass" || t === "pineTree" || t === "mountainWall" || t === "beacon" || t === "beaconLit") ground = "snowGrass";
-          else if (t === "marshGrass" || t === "belltower" || t === "wisp") ground = "marshGrass";
-          else if (t === "darkfloor" || t === "deadtree" || t === "pillar" || t === "altar") ground = "darkfloor";
-          else if (t === "cobble" || t === "waystone" || t === "fountain" || t === "barricade") ground = "cobble";
-          else if (t === "dirt" || t === "rock" || t === "chest" || t === "campfire" || t === "crate") ground = "dirt";
-          else if (t === "flower") ground = "flower";
-          else if (t === "grass2" || t === "herb") ground = "grass2";
-          addPos(ground, cx, 0, cz);
-
-          // 3D vertical structures
-          if (t !== ground) addPos("obj_" + t, cx, 0, cz);
+        if (t === "bridge" || t === "boardwalk") {
+          addPos("bridgeDeck", cx, cz);
+        } else if (!["grass", "grass2", "flower", "snowGrass", "marshGrass", "cobble", "dirt", "darkfloor", "water", "swampWater"].includes(t)) {
+          addPos("obj_" + t, cx, cz);
+        }
+        // Street lanterns along main cobble square edges
+        if (t === "cobble" && (x === 31 || x === 49) && (y === 31 || y === 41)) {
+          addPos("obj_lantern", cx, cz);
         }
       }
     }
 
-    const groundGeo = new THREE.BoxGeometry(1, 0.2, 1);
     const dummy = new THREE.Object3D();
-    const terrainBump = getBumpTexture("terrain");
-
-    const groundTypes = ["grass", "grass2", "flower", "snowGrass", "marshGrass", "cobble", "dirt", "darkfloor", "water", "swampWater", "bridge", "boardwalk"];
-    for (const gt of groundTypes) {
-      const list = buckets[gt];
-      if (!list || !list.length) continue;
-      const isWater = gt === "water" || gt === "swampWater";
-      const mat = new THREE.MeshStandardMaterial({
-        map: getSmoothTexture(gt),
-        bumpMap: isWater ? null : terrainBump,
-        bumpScale: isWater ? 0 : 0.035,
-        roughness: isWater ? 0.14 : 0.88,
-        metalness: isWater ? 0.18 : 0.02
-      });
-      const im = new THREE.InstancedMesh(groundGeo, mat, list.length);
-      im.receiveShadow = true;
-      list.forEach(([x, y, z], i) => {
-        dummy.position.set(x, y - 0.1, z);
+    if (buckets.bridgeDeck) {
+      const bm = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1.02, 0.22, 1.02),
+        new THREE.MeshStandardMaterial({ map: getSmoothTexture("bridge"), roughness: 0.8 }),
+        buckets.bridgeDeck.length
+      );
+      bm.castShadow = true;
+      bm.receiveShadow = true;
+      buckets.bridgeDeck.forEach(([x, y, z], i) => {
+        dummy.position.set(x, y - 0.04, z);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        im.setMatrixAt(i, dummy.matrix);
+        bm.setMatrixAt(i, dummy.matrix);
       });
-      worldGroup.add(im);
+      worldGroup.add(bm);
     }
 
     const placeInstanced = (key, geo, mat, yOff, sy = 1, rotY = 0) => {
@@ -384,8 +463,8 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
       const im = new THREE.InstancedMesh(geo, mat, list.length);
       im.castShadow = true;
       im.receiveShadow = true;
-      list.forEach(([x, , z], i) => {
-        dummy.position.set(x, yOff, z);
+      list.forEach(([x, baseY, z], i) => {
+        dummy.position.set(x, baseY + yOff, z);
         dummy.rotation.set(0, rotY, 0);
         dummy.scale.set(1, sy, 1);
         dummy.updateMatrix();
@@ -394,52 +473,55 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
       worldGroup.add(im);
     };
 
-    // Smooth Organic Trees, Sculpted Mountains, Pitched Roofs & Rounded Landmarks
-    placeInstanced("tree", new THREE.CylinderGeometry(0.11, 0.18, 0.85, 12), new THREE.MeshStandardMaterial({ color: 0x5c381f, roughness: 0.9 }), 0.42);
-    placeInstanced("tree", new THREE.IcosahedronGeometry(0.58, 2), new THREE.MeshStandardMaterial({ color: 0x276e34, roughness: 0.82 }), 1.28);
+    // Trees, Rocks, Multi-Part Architecture & Street Lanterns
+    placeInstanced("tree", new THREE.CylinderGeometry(0.12, 0.22, 1.15, 12), new THREE.MeshStandardMaterial({ color: 0x5c381f, roughness: 0.9 }), 0.55);
+    placeInstanced("tree", new THREE.IcosahedronGeometry(0.75, 2), new THREE.MeshStandardMaterial({ color: 0x2a7538, roughness: 0.82 }), 1.55);
 
-    placeInstanced("pineTree", new THREE.CylinderGeometry(0.11, 0.18, 0.75, 12), new THREE.MeshStandardMaterial({ color: 0x4a2c16, roughness: 0.9 }), 0.37);
-    placeInstanced("pineTree", new THREE.ConeGeometry(0.54, 1.0, 12), new THREE.MeshStandardMaterial({ color: 0x1e4d3a, roughness: 0.8 }), 1.05);
-    placeInstanced("pineTree", new THREE.ConeGeometry(0.42, 0.85, 12), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75 }), 1.48);
+    placeInstanced("pineTree", new THREE.CylinderGeometry(0.12, 0.20, 0.95, 12), new THREE.MeshStandardMaterial({ color: 0x4a2c16, roughness: 0.9 }), 0.45);
+    placeInstanced("pineTree", new THREE.ConeGeometry(0.66, 1.25, 12), new THREE.MeshStandardMaterial({ color: 0x1e4d3a, roughness: 0.8 }), 1.25);
+    placeInstanced("pineTree", new THREE.ConeGeometry(0.48, 0.95, 12), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75 }), 1.78);
 
-    placeInstanced("deadtree", new THREE.CylinderGeometry(0.08, 0.18, 1.55, 10), new THREE.MeshStandardMaterial({ color: 0x3f2e26, roughness: 0.95 }), 0.78);
-    placeInstanced("mountainWall", new THREE.DodecahedronGeometry(0.72, 1), new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9, bumpMap: terrainBump, bumpScale: 0.05 }), 0.95, 1.5);
-    placeInstanced("wall", new THREE.BoxGeometry(1, 1.55, 1), new THREE.MeshStandardMaterial({ map: getSmoothTexture("wall"), bumpMap: terrainBump, bumpScale: 0.03, roughness: 0.85 }), 0.78);
-    placeInstanced("door", new THREE.BoxGeometry(1, 1.55, 1), new THREE.MeshStandardMaterial({ color: 0x6b3512, roughness: 0.8 }), 0.78);
-    placeInstanced("roof", new THREE.ConeGeometry(0.76, 0.95, 4), new THREE.MeshStandardMaterial({ map: getSmoothTexture("roof"), roughness: 0.78 }), 2.02, 1, Math.PI / 4);
-    placeInstanced("roofBurned", new THREE.ConeGeometry(0.70, 0.65, 4), new THREE.MeshStandardMaterial({ map: getSmoothTexture("roofBurned"), roughness: 0.95 }), 1.80, 1, Math.PI / 4);
-    placeInstanced("millWheel", new THREE.CylinderGeometry(0.58, 0.58, 0.35, 16), new THREE.MeshStandardMaterial({ color: 0x9a5d32, roughness: 0.8 }), 0.88);
-    placeInstanced("millBurned", new THREE.CylinderGeometry(0.50, 0.52, 0.85, 12), new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.95 }), 0.42);
-    placeInstanced("pillar", new THREE.CylinderGeometry(0.32, 0.38, 2.6, 16), new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.8, bumpMap: terrainBump, bumpScale: 0.04 }), 1.3);
-    placeInstanced("fence", new THREE.CylinderGeometry(0.06, 0.07, 0.62, 10), new THREE.MeshStandardMaterial({ color: 0x854d0e, roughness: 0.85 }), 0.31);
-    placeInstanced("barricade", new THREE.ConeGeometry(0.45, 0.95, 8), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }), 0.48);
-    placeInstanced("rock", new THREE.DodecahedronGeometry(0.46, 1), new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.9, bumpMap: terrainBump, bumpScale: 0.04 }), 0.34);
-    placeInstanced("grave", new THREE.CylinderGeometry(0.22, 0.24, 0.78, 12), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 }), 0.39);
-    placeInstanced("mineEntrance", new THREE.CylinderGeometry(0.52, 0.56, 1.9, 12), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.95 }), 0.95);
-    placeInstanced("fountain", new THREE.CylinderGeometry(0.52, 0.58, 0.45, 24), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.4 }), 0.22);
-    placeInstanced("fountain", new THREE.SphereGeometry(0.28, 16, 12), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.35, roughness: 0.12 }), 0.55);
-    placeInstanced("waystone", new THREE.CylinderGeometry(0.18, 0.32, 1.75, 16), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.25 }), 0.88);
-    placeInstanced("belltower", new THREE.CylinderGeometry(0.36, 0.48, 2.2, 14), new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.55, roughness: 0.35 }), 1.1);
-    placeInstanced("beacon", new THREE.CylinderGeometry(0.35, 0.45, 0.9, 16), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }), 0.45);
-    placeInstanced("beaconLit", new THREE.CylinderGeometry(0.38, 0.45, 1.25, 16), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.9, roughness: 0.3 }), 0.62);
-    placeInstanced("shrineNeutral", new THREE.CylinderGeometry(0.32, 0.40, 1.65, 16), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5 }), 0.82);
-    placeInstanced("shrineGood", new THREE.CylinderGeometry(0.32, 0.42, 1.85, 18), new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xd97706, emissiveIntensity: 0.65, roughness: 0.25 }), 0.92);
-    placeInstanced("shrineEvil", new THREE.CylinderGeometry(0.32, 0.42, 1.85, 18), new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.75, roughness: 0.3 }), 0.92);
-    placeInstanced("altar", new THREE.CylinderGeometry(0.50, 0.62, 1.1, 18), new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x6b21a8, emissiveIntensity: 0.65, roughness: 0.25 }), 0.55);
-    placeInstanced("chest", new THREE.CylinderGeometry(0.28, 0.32, 0.44, 14), new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.45, roughness: 0.4 }), 0.22);
-    placeInstanced("crate", new THREE.CylinderGeometry(0.32, 0.34, 0.54, 12), new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.75 }), 0.27);
-    placeInstanced("sign", new THREE.CylinderGeometry(0.06, 0.08, 0.8, 10), new THREE.MeshStandardMaterial({ color: 0x92400e }), 0.40);
-    placeInstanced("campfire", new THREE.SphereGeometry(0.24, 12, 10), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 1.0, roughness: 0.3 }), 0.24);
-    placeInstanced("herb", new THREE.SphereGeometry(0.22, 14, 12), new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x06b6d4, emissiveIntensity: 0.85, roughness: 0.2 }), 0.30);
-    placeInstanced("wisp", new THREE.SphereGeometry(0.22, 14, 12), new THREE.MeshStandardMaterial({ color: 0xc084fc, emissive: 0x9333ea, emissiveIntensity: 0.95, roughness: 0.15 }), 0.50);
+    placeInstanced("deadtree", new THREE.CylinderGeometry(0.09, 0.20, 1.8, 10), new THREE.MeshStandardMaterial({ color: 0x3f2e26, roughness: 0.95 }), 0.88);
+    placeInstanced("mountainWall", new THREE.DodecahedronGeometry(0.88, 1), new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9, bumpMap: terrainBump, bumpScale: 0.06 }), 0.75, 1.6);
+    placeInstanced("wall", new THREE.BoxGeometry(1, 2.1, 1), new THREE.MeshStandardMaterial({ map: getSmoothTexture("wall"), bumpMap: terrainBump, bumpScale: 0.03, roughness: 0.82 }), 1.05);
+    placeInstanced("door", new THREE.BoxGeometry(1, 2.1, 1), new THREE.MeshStandardMaterial({ color: 0x6b3512, roughness: 0.75 }), 1.05);
+    placeInstanced("roof", new THREE.ConeGeometry(0.80, 1.1, 4), new THREE.MeshStandardMaterial({ map: getSmoothTexture("roof"), roughness: 0.78 }), 2.62, 1, Math.PI / 4);
+    placeInstanced("roofBurned", new THREE.ConeGeometry(0.74, 0.7, 4), new THREE.MeshStandardMaterial({ map: getSmoothTexture("roofBurned"), roughness: 0.95 }), 2.38, 1, Math.PI / 4);
+    placeInstanced("millWheel", new THREE.CylinderGeometry(0.65, 0.65, 0.42, 18), new THREE.MeshStandardMaterial({ color: 0x9a5d32, roughness: 0.8 }), 1.12);
+    placeInstanced("millBurned", new THREE.CylinderGeometry(0.55, 0.58, 0.95, 12), new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.95 }), 0.48);
+    placeInstanced("pillar", new THREE.CylinderGeometry(0.36, 0.44, 3.2, 16), new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.78, bumpMap: terrainBump, bumpScale: 0.04 }), 1.6);
+    placeInstanced("fence", new THREE.CylinderGeometry(0.06, 0.07, 0.72, 10), new THREE.MeshStandardMaterial({ color: 0x854d0e, roughness: 0.85 }), 0.36);
+    placeInstanced("barricade", new THREE.ConeGeometry(0.48, 1.1, 8), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }), 0.55);
+    placeInstanced("rock", new THREE.DodecahedronGeometry(0.52, 1), new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.9, bumpMap: terrainBump, bumpScale: 0.04 }), 0.38);
+    placeInstanced("grave", new THREE.CylinderGeometry(0.24, 0.26, 0.88, 12), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 }), 0.44);
+    placeInstanced("mineEntrance", new THREE.CylinderGeometry(0.56, 0.62, 2.2, 12), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.95 }), 1.1);
+    placeInstanced("fountain", new THREE.CylinderGeometry(0.58, 0.66, 0.50, 24), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35 }), 0.25);
+    placeInstanced("fountain", new THREE.SphereGeometry(0.32, 16, 12), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.4, roughness: 0.12 }), 0.65);
+    placeInstanced("waystone", new THREE.CylinderGeometry(0.20, 0.36, 2.1, 16), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.6, roughness: 0.25 }), 1.05);
+    placeInstanced("belltower", new THREE.CylinderGeometry(0.40, 0.54, 2.6, 14), new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.6, roughness: 0.35 }), 1.3);
+    placeInstanced("beacon", new THREE.CylinderGeometry(0.38, 0.48, 1.0, 16), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }), 0.5);
+    placeInstanced("beaconLit", new THREE.CylinderGeometry(0.40, 0.48, 1.35, 16), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.95, roughness: 0.3 }), 0.68);
+    placeInstanced("shrineNeutral", new THREE.CylinderGeometry(0.35, 0.44, 1.85, 16), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5 }), 0.92);
+    placeInstanced("shrineGood", new THREE.CylinderGeometry(0.35, 0.46, 2.05, 18), new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xd97706, emissiveIntensity: 0.7, roughness: 0.25 }), 1.02);
+    placeInstanced("shrineEvil", new THREE.CylinderGeometry(0.35, 0.46, 2.05, 18), new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.75, roughness: 0.3 }), 1.02);
+    placeInstanced("altar", new THREE.CylinderGeometry(0.55, 0.68, 1.25, 18), new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x6b21a8, emissiveIntensity: 0.7, roughness: 0.25 }), 0.62);
+    placeInstanced("chest", new THREE.CylinderGeometry(0.30, 0.34, 0.48, 14), new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.5, roughness: 0.35 }), 0.24);
+    placeInstanced("crate", new THREE.CylinderGeometry(0.34, 0.36, 0.58, 12), new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.75 }), 0.29);
+    placeInstanced("sign", new THREE.CylinderGeometry(0.06, 0.08, 0.9, 10), new THREE.MeshStandardMaterial({ color: 0x92400e }), 0.45);
+    placeInstanced("campfire", new THREE.SphereGeometry(0.26, 12, 10), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 1.1, roughness: 0.3 }), 0.26);
+    placeInstanced("herb", new THREE.SphereGeometry(0.22, 14, 12), new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x06b6d4, emissiveIntensity: 0.9, roughness: 0.2 }), 0.32);
+    placeInstanced("wisp", new THREE.SphereGeometry(0.22, 14, 12), new THREE.MeshStandardMaterial({ color: 0xc084fc, emissive: 0x9333ea, emissiveIntensity: 1.0, roughness: 0.15 }), 0.55);
+    placeInstanced("lantern", new THREE.CylinderGeometry(0.05, 0.07, 2.2, 8), new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6 }), 1.1);
+    placeInstanced("lantern", new THREE.SphereGeometry(0.18, 12, 10), new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 1.4 }), 2.25);
 
-    // 3D Sanctuary Safe Spot Rings
+    // 3D Sanctuary Safe Spot Rings (hugging terrain elevation)
     for (const s of World.getSafeSpots(state.mapId, state)) {
-      const ringGeo = new THREE.RingGeometry(s.radius - 0.14, s.radius, 36);
+      const sy = World.getHeightAt(state.mapId, s.x, s.y, state.flags);
+      const ringGeo = new THREE.RingGeometry(s.radius - 0.14, s.radius, 48);
       const ringMat = new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide, transparent: true, opacity: 0.75 });
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(s.x, 0.04, s.y);
+      ring.position.set(s.x, sy + 0.06, s.y);
       worldGroup.add(ring);
       safeRings.push(ring);
     }
@@ -475,7 +557,8 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     for (const n of npcs) {
       if (state.flags.vaelkorBattleActive && n.id === "vaelkor") continue;
       const m = createEntityMesh(n.sprite);
-      m.position.set(n.x, 0, n.y);
+      const ny = World.getHeightAt(state.mapId, n.x, n.y, state.flags);
+      m.position.set(n.x, ny, n.y);
       entityGroup.add(m);
       npcMeshes.set(n.id, m);
 
@@ -483,7 +566,8 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
       if (qm) {
         const sp = makeMarkerSprite(qm, qm === "!" ? "#facc15" : "#38bdf8");
         sp.scale.set(0.55, 0.55, 0.55);
-        sp.position.set(n.x, 1.75, n.y);
+        sp.position.set(n.x, ny + 1.8, n.y);
+        sp.userData.baseY = ny + 1.8;
         entityGroup.add(sp);
         questSprites.set(n.id, sp);
       }
@@ -491,9 +575,19 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
 
     for (const e of enemies) {
       const m = createEntityMesh(e.sprite);
-      m.position.set(e.x, 0, e.y);
+      const ey = World.getHeightAt(state.mapId, e.x, e.y, state.flags);
+      m.position.set(e.x, ey, e.y);
       entityGroup.add(m);
       enemyMeshes.set(e.id, m);
+    }
+
+    if (!mounted && horsePos.mapId === state.mapId) {
+      horseMesh.visible = true;
+      const hy = World.getHeightAt(state.mapId, horsePos.x, horsePos.y, state.flags);
+      horseMesh.position.set(horsePos.x, hy, horsePos.y);
+      horseMesh.rotation.y = horsePos.angle;
+    } else if (!mounted) {
+      horseMesh.visible = false;
     }
 
     const tier = Story.getAlignmentTier(state.morality);
@@ -853,9 +947,79 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     return true;
   }
 
+  function updateAtmosphere(dt) {
+    if (todMode === "dynamic") todPhase = (todPhase + dt * 0.008) % 1;
+    else if (todMode === "sunset") todPhase = 0.72;
+    else if (todMode === "day") todPhase = 0.45;
+    else if (todMode === "night") todPhase = 0.05;
+
+    const u = skyDome.userData.uniforms;
+    const isSpire = state.mapId === "spire";
+    const isBog = state.mapId === "bog";
+
+    // Drift clouds gently
+    cloudsGroup.children.forEach((c) => {
+      c.position.x += c.userData.speed * dt;
+      if (c.position.x > 88) c.position.x = -8;
+    });
+
+    if (waterMesh) {
+      waterMesh.position.y = -0.22 + Math.sin(animTimer * 1.6) * 0.03;
+    }
+
+    if (isSpire || todMode === "night" || (todMode === "dynamic" && (todPhase < 0.18 || todPhase > 0.85))) {
+      u.topColor.value.setHex(0x090d1f);
+      u.horizonColor.value.setHex(isSpire ? 0x312e81 : 0x1e293b);
+      u.sunColor.value.setHex(0x93c5fd);
+      sunLight.color.setHex(0x93c5fd);
+      sunLight.intensity = 0.65;
+      hemiLight.intensity = 0.55;
+      scene.fog.color.setHex(isSpire ? 0x1e1b4b : 0x0f172a);
+      ambientLantern.intensity = 1.6;
+    } else if (todMode === "sunset" || (todMode === "dynamic" && (todPhase > 0.62 || todPhase < 0.30))) {
+      u.topColor.value.setHex(0x1d4ed8);
+      u.horizonColor.value.setHex(isBog ? 0x4d7c0f : 0xfb923c);
+      u.sunColor.value.setHex(0xfdba74);
+      sunLight.color.setHex(0xfed7aa);
+      sunLight.intensity = 1.4;
+      hemiLight.intensity = 0.85;
+      scene.fog.color.setHex(isBog ? 0x365314 : 0xfdba74);
+      ambientLantern.intensity = 0.8;
+    } else {
+      u.topColor.value.setHex(0x0284c7);
+      u.horizonColor.value.setHex(state.mapId === "crags" ? 0xe2e8f0 : 0x93c5fd);
+      u.sunColor.value.setHex(0xfffbeb);
+      sunLight.color.setHex(0xfffbeb);
+      sunLight.intensity = 1.5;
+      hemiLight.intensity = 0.95;
+      scene.fog.color.setHex(state.mapId === "crags" ? 0xcbd5e1 : 0x93c5fd);
+      ambientLantern.intensity = 0.1;
+    }
+    const sunElev = todMode === "day" ? 0.65 : todMode === "night" ? 0.25 : 0.22;
+    u.sunDir.value.set(0.55, sunElev, -0.75).normalize();
+    skyDome.position.set(state.px, 0, state.py);
+  }
+
+  function toggleMount() {
+    if (paused) return;
+    mounted = !mounted;
+    if (mounted) {
+      horseMesh.visible = true;
+      horsePos = { mapId: state.mapId, x: state.px, y: state.py, angle: state.facingAngle };
+      if (btnMount) btnMount.textContent = "🐎 Dismount [V]";
+      SFX.step();
+      toast("Mounted Warhorse Steed! Hold [Shift] to gallop.", "decision");
+    } else {
+      horsePos = { mapId: state.mapId, x: state.px, y: state.py, angle: state.facingAngle };
+      if (btnMount) btnMount.textContent = "🐎 Steed [V]";
+      toast("Dismounted Warhorse.", "decision");
+    }
+  }
+
   function update(dt) {
     animTimer += dt;
     autoSaveTimer += dt;
+    updateAtmosphere(dt);
     if (portalCooldown > 0) portalCooldown -= dt;
     if (state.atkCooldown > 0) state.atkCooldown -= dt;
     if (state.spellCooldown > 0) state.spellCooldown -= dt;
@@ -906,6 +1070,7 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     if (keys.has("KeyD") || keys.has("ArrowRight") || touchDirs.right) inX += 1;
 
     const moving = inX !== 0 || inZ !== 0;
+    const sprinting = keys.has("ShiftLeft") || keys.has("ShiftRight");
     if (moving) {
       const len = Math.hypot(inX, inZ);
       inX /= len;
@@ -916,30 +1081,59 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
       const wz = -inX * sin + inZ * cos;
 
       state.facingAngle = Math.atan2(wx, wz);
-      const spd = (state.swornSide === "wardens" ? 6.4 : 5.6) * dt;
+      let baseSpd = state.swornSide === "wardens" ? 6.4 : 5.6;
+      if (mounted) baseSpd = sprinting ? 12.4 : 9.4;
+      else if (sprinting) baseSpd *= 1.45;
+      const spd = baseSpd * dt;
       if (canStand(state.mapId, state.px + wx * spd, state.py)) state.px += wx * spd;
       if (canStand(state.mapId, state.px, state.py + wz * spd)) state.py += wz * spd;
 
       stepTimer += dt;
-      if (stepTimer > 0.24) {
+      if (stepTimer > (mounted ? 0.16 : sprinting ? 0.17 : 0.24)) {
         stepTimer = 0;
         SFX.step();
+        if (mounted) {
+          spawn3DParticles(state.px, 0.18, state.py, 0xa8a29e, 2, 1.2);
+        }
       }
     }
 
-    // Animate 3D Hero
-    heroMesh.position.set(state.px, 0, state.py);
-    heroMesh.rotation.y = state.facingAngle;
-    const { legL, legR, swordPivot, halo } = heroMesh.userData;
-    if (moving) {
-      legL.rotation.x = Math.sin(animTimer * 12) * 0.6;
-      legR.rotation.x = -Math.sin(animTimer * 12) * 0.6;
-    } else {
-      legL.rotation.x = 0;
-      legR.rotation.x = 0;
+    // Dynamic Sprint FOV boost (GTA feel)
+    const targetFov = (moving && (sprinting || mounted)) ? 58 : 52;
+    if (Math.abs(camera.fov - targetFov) > 0.1) {
+      camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 8);
+      camera.updateProjectionMatrix();
     }
+
+    // Animate 3D Hero & Warhorse on Continuous Terrain Height
+    const groundY = World.getHeightAt(state.mapId, state.px, state.py, state.flags);
+    const { legL, legR, swordPivot, halo } = heroMesh.userData;
+    if (mounted) {
+      horsePos = { mapId: state.mapId, x: state.px, y: state.py, angle: state.facingAngle };
+      horseMesh.visible = true;
+      horseMesh.position.set(state.px, groundY, state.py);
+      horseMesh.rotation.y = state.facingAngle;
+      horseMesh.userData.legs.forEach((lg, idx) => {
+        lg.rotation.x = moving ? Math.sin(animTimer * 16 + idx * 1.6) * 0.55 : 0;
+      });
+      heroMesh.position.set(state.px, groundY + 0.92, state.py);
+      legL.rotation.x = -0.35;
+      legR.rotation.x = -0.35;
+    } else {
+      heroMesh.position.set(state.px, groundY, state.py);
+      if (moving) {
+        const freq = sprinting ? 16 : 12;
+        legL.rotation.x = Math.sin(animTimer * freq) * 0.65;
+        legR.rotation.x = -Math.sin(animTimer * freq) * 0.65;
+      } else {
+        legL.rotation.x = 0;
+        legR.rotation.x = 0;
+      }
+    }
+    heroMesh.rotation.y = state.facingAngle;
     swordPivot.rotation.x = slashTimer > 0 ? Math.sin((slashTimer / 0.22) * Math.PI) * 1.7 : 0;
-    halo.position.y = 1.44 + Math.sin(animTimer * 3) * 0.04;
+    halo.position.y = 1.46 + Math.sin(animTimer * 3) * 0.04;
+    ambientLantern.position.set(state.px, groundY + 2.2, state.py);
 
     // Morality Aura 3D Particles
     const tier = Story.getAlignmentTier(state.morality);
@@ -1002,7 +1196,10 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
           break;
         }
       }
-      if (em) em.position.set(e.x, Math.sin(animTimer * 5) * 0.03, e.y);
+      if (em) {
+        const ey = World.getHeightAt(state.mapId, e.x, e.y, state.flags);
+        em.position.set(e.x, ey + Math.sin(animTimer * 5) * 0.03, e.y);
+      }
     }
 
     if (state.mapId === "spire" && state.flags.vaelkorBattleActive && enemies.length > 0 && allyTick) {
@@ -1017,7 +1214,7 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
       pr.life -= dt;
       pr.x += pr.vx * dt;
       pr.y += pr.vz * dt;
-      pr.mesh.position.set(pr.x, 0.7, pr.y);
+      pr.mesh.position.set(pr.x, World.getHeightAt(state.mapId, pr.x, pr.y, state.flags) + 0.85, pr.y);
       for (const e of enemies) {
         if (Math.hypot(e.x - pr.x, e.y - pr.y) < 0.85) {
           pr.life = 0;
@@ -1043,23 +1240,30 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
 
     // Quest marker bobbing + Safe Ring pulse
     for (const [id, sp] of questSprites.entries()) {
-      sp.position.y = 1.75 + Math.sin(animTimer * 4) * 0.08;
+      sp.position.y = (sp.userData.baseY || 1.8) + Math.sin(animTimer * 4) * 0.08;
     }
     for (const r of safeRings) {
       r.material.opacity = 0.55 + Math.sin(animTimer * 3) * 0.2;
     }
 
-    // Follow 3D Camera & Sun Shadow
-    const camDist = 9.5;
-    const camHeight = 8.0;
-    camera.position.set(
-      state.px + Math.sin(camYaw) * camDist,
-      camHeight,
-      state.py + Math.cos(camYaw) * camDist
-    );
-    camera.lookAt(state.px, 0.7, state.py);
-    sunLight.position.set(state.px + 14, 24, state.py + 10);
-    sunLight.target.position.set(state.px, 0, state.py);
+    // GTA-style Over-the-Shoulder 3D Camera (Yaw + Pitch + Shoulder Offset + Smooth Follow)
+    const activeDist = mounted ? camDist + 1.4 : camDist;
+    const horizDist = Math.cos(camPitch) * activeDist;
+    const vertHeight = Math.sin(camPitch) * activeDist + (mounted ? 1.8 : 1.45);
+    const shoulderOffset = 0.42;
+    const targetCamX = state.px + Math.sin(camYaw) * horizDist + Math.cos(camYaw) * shoulderOffset;
+    const targetCamZ = state.py + Math.cos(camYaw) * horizDist - Math.sin(camYaw) * shoulderOffset;
+    const terrainAtCam = World.getHeightAt(state.mapId, targetCamX, targetCamZ, state.flags);
+    const targetCamY = Math.max(terrainAtCam + 0.75, groundY + vertHeight);
+
+    camPosSmooth.lerp(new THREE.Vector3(targetCamX, targetCamY, targetCamZ), Math.min(1, dt * 12));
+    camera.position.copy(camPosSmooth);
+    const lookAheadX = state.px - Math.sin(camYaw) * 2.2 + Math.cos(camYaw) * (shoulderOffset * 0.4);
+    const lookAheadZ = state.py - Math.cos(camYaw) * 2.2 - Math.sin(camYaw) * (shoulderOffset * 0.4);
+    camera.lookAt(lookAheadX, groundY + (mounted ? 1.7 : 1.25), lookAheadZ);
+
+    sunLight.position.set(state.px + 18, groundY + 26, state.py - 14);
+    sunLight.target.position.set(state.px, groundY, state.py);
 
     nearbyTarget = findNearbyTarget();
     interactPrompt.classList.toggle("hidden", !nearbyTarget || paused);
@@ -1115,11 +1319,52 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     mctx.fill();
   }
 
+  function updateSavePreview() {
+    if (!savePreviewEl) return;
+    try {
+      const raw = localStorage.getItem(SAVE_KEY) || localStorage.getItem(BACKUP_KEY);
+      if (!raw) {
+        savePreviewEl.classList.add("hidden");
+        return;
+      }
+      const p = JSON.parse(raw);
+      const mapName = World.MAPS[p.mapId]?.name || "Sunhaven Bastion";
+      const tier = Story.getAlignmentTier(p.morality || 0).label;
+      const sideName = p.swornSide && Story.SIDES[p.swornSide] ? ` · ${Story.SIDES[p.swornSide].icon} ${Story.SIDES[p.swornSide].name}` : "";
+      savePreviewEl.textContent = `Auto-Save Found: ${mapName} · ${tier}${sideName} · ${p.gold ?? 30}c`;
+      savePreviewEl.classList.remove("hidden");
+      btnContinue.classList.remove("hidden");
+    } catch (_) {}
+  }
+
+  function openMainMenu() {
+    paused = true;
+    updateSavePreview();
+    if (hasStarted) btnResume.classList.remove("hidden");
+    else btnResume.classList.add("hidden");
+    titleOverlay.classList.remove("hidden");
+  }
+
+  function resumeGame() {
+    titleOverlay.classList.add("hidden");
+    paused = !dialogueOverlay.classList.contains("hidden") || !ledgerOverlay.classList.contains("hidden") || !epilogueOverlay.classList.contains("hidden");
+  }
+
   function loop(ts) {
     if (!running) return;
     const dt = Math.min(0.05, (ts - lastTime) / 1000 || 0.016);
     lastTime = ts;
-    if (!paused) update(dt);
+    if (!paused) {
+      update(dt);
+    } else if (!titleOverlay.classList.contains("hidden")) {
+      // Smooth GTA-style skyline pan behind Main Menu
+      animTimer += dt;
+      updateAtmosphere(dt);
+      const panAngle = animTimer * 0.14;
+      const gy = World.getHeightAt(state.mapId, state.px, state.py, state.flags);
+      camera.position.set(state.px + Math.sin(panAngle) * 10, gy + 5.2, state.py + Math.cos(panAngle) * 10);
+      camera.lookAt(state.px, gy + 1.4, state.py);
+    }
     renderer.render(scene, camera);
     requestAnimationFrame(loop);
   }
@@ -1128,8 +1373,12 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     if (fromSave) loadGame();
     else {
       state = createDefaultState();
+      mounted = false;
+      horsePos = { mapId: "bastion", x: 37.5, y: 36.5, angle: 0 };
+      if (btnMount) btnMount.textContent = "🐎 Steed [V]";
       saveGame(true, "New Reign");
     }
+    hasStarted = true;
     titleOverlay.classList.add("hidden");
     epilogueOverlay.classList.add("hidden");
     ledgerOverlay.classList.add("hidden");
@@ -1138,7 +1387,9 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     rebuildRegion3D();
     refreshEntities();
     updateHUD();
-    heroMesh.position.set(state.px, 0, state.py);
+    const gy = World.getHeightAt(state.mapId, state.px, state.py, state.flags);
+    heroMesh.position.set(state.px, gy, state.py);
+    camPosSmooth.set(state.px, gy + 2.4, state.py + camDist);
     if (!running) {
       running = true;
       lastTime = performance.now();
@@ -1146,18 +1397,27 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     }
   }
 
-  // Camera drag orbit
+  // GTA-style Over-the-Shoulder Mouse Drag Look (Yaw + Pitch) & Scroll Zoom
   container.addEventListener("pointerdown", (e) => {
     dragging = true;
     dragLastX = e.clientX;
+    dragLastY = e.clientY;
   });
   window.addEventListener("pointermove", (e) => {
     if (!dragging || paused) return;
     const dx = e.clientX - dragLastX;
+    const dy = e.clientY - dragLastY;
     dragLastX = e.clientX;
-    camYaw -= dx * 0.008;
+    dragLastY = e.clientY;
+    camYaw -= dx * 0.007;
+    camPitch = Math.max(0.05, Math.min(1.05, camPitch + dy * 0.005));
   });
   window.addEventListener("pointerup", () => { dragging = false; });
+  container.addEventListener("wheel", (e) => {
+    if (paused) return;
+    e.preventDefault();
+    camDist = Math.max(3.0, Math.min(11.5, camDist + e.deltaY * 0.005));
+  }, { passive: false });
 
   window.addEventListener("keydown", (e) => {
     if (e.code === "Tab") {
@@ -1170,6 +1430,8 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     if (e.code === "Escape") {
       if (!dialogueOverlay.classList.contains("hidden") && currentChoices.length === 0) closeDialogue();
       else if (!ledgerOverlay.classList.contains("hidden")) closeLedger();
+      else if (titleOverlay.classList.contains("hidden")) openMainMenu();
+      else if (hasStarted) resumeGame();
       return;
     }
     if (!dialogueOverlay.classList.contains("hidden")) {
@@ -1187,6 +1449,8 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
       castWillSpell();
     } else if (e.code === "KeyH") {
       drinkPotion();
+    } else if (e.code === "KeyV") {
+      toggleMount();
     } else if (e.code === "KeyM") {
       const m = SFX.toggleMute();
       btnMute.textContent = m ? "SFX: OFF" : "SFX: ON";
@@ -1205,6 +1469,16 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
 
   document.getElementById("btn-new-game").addEventListener("click", () => startGame(false));
   btnContinue.addEventListener("click", () => startGame(true));
+  if (btnResume) btnResume.addEventListener("click", resumeGame);
+  if (selectTod) {
+    selectTod.addEventListener("change", () => {
+      todMode = selectTod.value;
+      updateAtmosphere(0);
+    });
+  }
+  const btnMenu = document.getElementById("btn-menu");
+  if (btnMenu) btnMenu.addEventListener("click", openMainMenu);
+  if (btnMount) btnMount.addEventListener("click", toggleMount);
   document.getElementById("btn-ledger").addEventListener("click", () => {
     if (ledgerOverlay.classList.contains("hidden")) openLedger();
     else closeLedger();
@@ -1229,9 +1503,7 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
   });
   document.getElementById("btn-epilogue-replay").addEventListener("click", () => startGame(false));
 
-  if (localStorage.getItem(SAVE_KEY) || localStorage.getItem(BACKUP_KEY)) {
-    btnContinue.classList.remove("hidden");
-  }
+  updateSavePreview();
 
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden" && running) saveGame(true, "Background Auto-Save");
@@ -1240,15 +1512,19 @@ import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, ren
     if (running) saveGame(true, "Exit Auto-Save");
   });
 
-  // Render background 3D scene on title screen
+  // Render background 3D scene and start live Main Menu skyline pan
   rebuildRegion3D();
   refreshEntities();
   updateHUD();
-  heroMesh.position.set(state.px, 0, state.py);
-  camera.position.set(state.px, 8, state.py + 9.5);
-  camera.lookAt(state.px, 0.7, state.py);
+  updateAtmosphere(0);
+  const startGroundY = World.getHeightAt(state.mapId, state.px, state.py, state.flags);
+  heroMesh.position.set(state.px, startGroundY, state.py);
+  camera.position.set(state.px, startGroundY + 5.2, state.py + 10);
+  camera.lookAt(state.px, startGroundY + 1.4, state.py);
   drawMinimap();
-  renderer.render(scene, camera);
+  running = true;
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
 
   if ("serviceWorker" in navigator && (location.protocol === "http:" || location.protocol === "https:")) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});

@@ -621,6 +621,35 @@ window.World = (() => {
     return enemies;
   }
 
+  function tileBaseHeight(mapId, tx, ty, flags = {}) {
+    const t = getTileAt(mapId, tx, ty, flags);
+    if (t === "water" || t === "swampWater") return -0.55;
+    if (t === "bridge" || t === "boardwalk") return 0.14;
+    if (t === "cobble" || t === "dirt" || t === "wall" || t === "roof" || t === "roofBurned" || t === "door" || t === "fountain" || t === "waystone" || t === "darkfloor" || t === "altar") {
+      return 0.0;
+    }
+    const hillAmp = mapId === "crags" ? 2.4 : mapId === "forest" ? 1.15 : mapId === "bastion" ? 0.65 : mapId === "bog" ? 0.35 : 0.8;
+    const h = (Math.sin(tx * 0.19) * Math.cos(ty * 0.17) + Math.sin((tx + ty) * 0.11) * 0.6) * 0.5 + 0.5;
+    if (t === "mountainWall") return 1.8 + h * 2.2;
+    return h * hillAmp;
+  }
+
+  function getHeightAt(mapId, x, z, flags = {}) {
+    const fx = Math.max(0, Math.min(COLS - 1.001, x - 0.5));
+    const fz = Math.max(0, Math.min(ROWS - 1.001, z - 0.5));
+    const x0 = Math.floor(fx);
+    const z0 = Math.floor(fz);
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const h00 = tileBaseHeight(mapId, x0, z0, flags);
+    const h10 = tileBaseHeight(mapId, x0 + 1, z0, flags);
+    const h01 = tileBaseHeight(mapId, x0, z0 + 1, flags);
+    const h11 = tileBaseHeight(mapId, x0 + 1, z0 + 1, flags);
+    const hx0 = h00 * (1 - tx) + h10 * tx;
+    const hx1 = h01 * (1 - tx) + h11 * tx;
+    return hx0 * (1 - tz) + hx1 * tz;
+  }
+
   return {
     COLS,
     ROWS,
@@ -629,6 +658,7 @@ window.World = (() => {
     SAFE_SPOTS,
     getSafeSpots,
     findSafeSpotAt,
+    getHeightAt,
     getTileAt,
     isSolid,
     getPortalAt,

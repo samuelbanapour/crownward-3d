@@ -533,3 +533,110 @@ export function renderPortrait(targetCanvas, kind) {
   ctx.arc(w * 0.59, h * 0.46, w * 0.032, 0, Math.PI * 2);
   ctx.fill();
 }
+
+// Atmospheric GTA-style Sky Gradient Shader + Sun Disc
+export function createSkyDome() {
+  const uniforms = {
+    topColor: { value: new THREE.Color(0x1d4ed8) },
+    horizonColor: { value: new THREE.Color(0xfdba74) },
+    sunDir: { value: new THREE.Vector3(0.5, 0.35, -0.7).normalize() },
+    sunColor: { value: new THREE.Color(0xfff7ed) }
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 topColor;
+      uniform vec3 horizonColor;
+      uniform vec3 sunDir;
+      uniform vec3 sunColor;
+      varying vec3 vWorldPos;
+      void main() {
+        vec3 d = normalize(vWorldPos - cameraPosition);
+        float h = clamp(d.y * 1.4, 0.0, 1.0);
+        vec3 col = mix(horizonColor, topColor, pow(h, 0.6));
+        float sunAmt = max(dot(d, normalize(sunDir)), 0.0);
+        col += sunColor * pow(sunAmt, 42.0) * 0.85;
+        col += sunColor * pow(sunAmt, 6.0) * 0.18;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(120, 32, 20), mat);
+  dome.userData.uniforms = uniforms;
+  return dome;
+}
+
+export function createClouds() {
+  const group = new THREE.Group();
+  const cloudMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.95, transparent: true, opacity: 0.82 });
+  for (let i = 0; i < 18; i++) {
+    const c = new THREE.Group();
+    const puffs = 3 + (i % 3);
+    for (let p = 0; p < puffs; p++) {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1.6 + (p % 2) * 0.8, 12, 10), cloudMat);
+      m.position.set((p - 1) * 1.5, (p % 2) * 0.4, ((i + p) % 2) * 0.5);
+      m.scale.set(1.5, 0.65, 1.1);
+      c.add(m);
+    }
+    c.position.set(10 + ((i * 19) % 70), 19 + (i % 4) * 1.8, 8 + ((i * 23) % 60));
+    c.userData.speed = 0.25 + (i % 4) * 0.08;
+    group.add(c);
+  }
+  return group;
+}
+
+// Rideable 3D Warhorse Steed (GTA-style open-world mount)
+export function createHorseMount() {
+  const g = new THREE.Group();
+  const coatMat = new THREE.MeshStandardMaterial({ color: 0x5c3419, roughness: 0.65 });
+  const maneMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.85 });
+  const saddleMat = new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.5 });
+
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.92, 8, 16), coatMat);
+  body.rotation.x = Math.PI / 2;
+  body.position.set(0, 0.95, 0);
+  body.castShadow = true;
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 0.68, 12), coatMat);
+  neck.position.set(0, 1.32, 0.54);
+  neck.rotation.x = 0.55;
+  neck.castShadow = true;
+
+  const head = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.30, 6, 12), coatMat);
+  head.position.set(0, 1.54, 0.78);
+  head.rotation.x = Math.PI * 0.62;
+  head.castShadow = true;
+
+  const mane = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 0.12), maneMat);
+  mane.position.set(0, 1.40, 0.44);
+  mane.rotation.x = 0.55;
+
+  const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.52), saddleMat);
+  saddle.position.set(0, 1.25, -0.02);
+
+  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.55, 8), maneMat);
+  tail.position.set(0, 0.90, -0.72);
+  tail.rotation.x = -0.35;
+
+  const legs = [];
+  for (const [lx, lz] of [[-0.20, 0.42], [0.20, 0.42], [-0.20, -0.42], [0.20, -0.42]]) {
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.065, 0.62, 6, 10), coatMat);
+    leg.position.set(lx, 0.45, lz);
+    leg.castShadow = true;
+    g.add(leg);
+    legs.push(leg);
+  }
+  g.add(body, neck, head, mane, saddle, tail);
+  g.userData.legs = legs;
+  return g;
+}

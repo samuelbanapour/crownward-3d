@@ -51,6 +51,7 @@
         <span id="safe-badge" class="safe-badge hidden">SAFE ZONE</span>
         <span id="autosave-badge" class="autosave-badge">AUTO-SAVE</span>
         <button id="btn-ledger" class="pixel-btn" title="Hero Ledger (Tab)">Ledger [Tab]</button>
+        <button id="btn-menu" class="pixel-btn" title="Main Menu (Esc)">Menu [Esc]</button>
         <button id="btn-mute" class="pixel-btn" title="Toggle Sound (M)">SFX: ON</button>
         <button id="btn-install-pwa" class="pixel-btn primary hidden" title="Install as App">Install</button>
       </div>
@@ -71,28 +72,39 @@
         Press <kbd>E</kbd> / <kbd>Space</kbd> to interact
       </div>
 
-      <!-- Title Overlay -->
+      <!-- Main Menu / Pause Overlay -->
       <div id="title-overlay" class="modal-overlay">
         <div class="pixel-panel title-panel">
           <div class="title-emblem">👑 ⚔️ 🔥</div>
           <h1>CROWNWARD</h1>
-          <p class="subtitle">Ashen Realms — A 3D Fantasy RPG across 6 vast regions.</p>
+          <p class="subtitle">Ashen Realms — Open-World 3D Action RPG across 6 seamless realms.</p>
+          <div id="save-preview" class="save-preview hidden"></div>
           <div class="title-features">
             <div><span class="hl-gold">✦ 3D Morality Morphing:</span> Radiant choices crown your 3D hero with a golden halo; cruel deeds sprout curved horns &amp; shadow embers.</div>
-            <div><span class="hl-cyan">✦ Decisions Matter:</span> 7 Main Story arcs + 10 Side Quests mixing moral dilemmas with tactical, 0-morality choices.</div>
-            <div><span class="hl-rose">✦ Safe Spots &amp; Auto-Saves:</span> 10 Sanctuary circles repel monsters, heal you, anchor respawns, and auto-save continuously.</div>
+            <div><span class="hl-cyan">✦ Mixed Politics &amp; Morality:</span> Support the Sunlit Covenant, Ashen Syndicate, or Free Wardens across 7 Main Arcs &amp; 10 Side Quests.</div>
+            <div><span class="hl-rose">✦ Open-World 3D &amp; Steed:</span> Rolling terrain, dynamic sun &amp; twilight skies, rideable Warhorse (<kbd>V</kbd>), Safe Spots &amp; Auto-Saves.</div>
+          </div>
+          <div class="menu-settings-row">
+            <label for="select-tod">Atmosphere:</label>
+            <select id="select-tod" class="pixel-select">
+              <option value="dynamic">Dynamic Day / Sunset / Night</option>
+              <option value="sunset" selected>Golden Sunset</option>
+              <option value="day">Bright Midday</option>
+              <option value="night">Moonlit Night</option>
+            </select>
           </div>
           <div class="controls-grid">
-            <div><kbd>WASD</kbd> / <kbd>Arrows</kbd> Move</div>
-            <div><kbd>Q</kbd> / <kbd>C</kbd> / Drag Rotate Cam</div>
+            <div><kbd>WASD</kbd> Move · <kbd>Shift</kbd> Sprint</div>
+            <div><kbd>Drag</kbd> / <kbd>Q</kbd><kbd>C</kbd> Camera · <kbd>Scroll</kbd> Zoom</div>
+            <div><kbd>V</kbd> Mount / Dismount Steed</div>
             <div><kbd>E</kbd> / <kbd>Space</kbd> Interact</div>
-            <div><kbd>J</kbd> / <kbd>F</kbd> 3D Slash</div>
-            <div><kbd>K</kbd> Will Spell</div>
-            <div><kbd>H</kbd> Potion · <kbd>Tab</kbd> Ledger</div>
+            <div><kbd>J</kbd> Slash · <kbd>K</kbd> Will Spell</div>
+            <div><kbd>Tab</kbd> Ledger · <kbd>Esc</kbd> Main Menu</div>
           </div>
           <div class="title-buttons">
-            <button id="btn-new-game" class="pixel-btn primary">Begin New Reign</button>
-            <button id="btn-continue-game" class="pixel-btn hidden">Continue Auto-Save</button>
+            <button id="btn-resume-game" class="pixel-btn primary hidden">Resume Reign</button>
+            <button id="btn-continue-game" class="pixel-btn primary hidden">Continue Auto-Save</button>
+            <button id="btn-new-game" class="pixel-btn">Begin New Reign</button>
           </div>
         </div>
       </div>
@@ -168,11 +180,12 @@
         <button id="btn-attack" class="pixel-btn small">⚔️ Slash [J]</button>
         <button id="btn-spell" class="pixel-btn small">✨ Will [K]</button>
         <button id="btn-interact" class="pixel-btn small">💬 Talk [E]</button>
+        <button id="btn-mount" class="pixel-btn small" title="Mount / Dismount Warhorse (V)">🐎 Steed [V]</button>
         <button id="btn-cam-left" class="pixel-btn small" title="Rotate Camera Left (Q)">⟲ Cam [Q]</button>
         <button id="btn-cam-right" class="pixel-btn small" title="Rotate Camera Right (C)">⟳ Cam [C]</button>
       </div>
       <div class="controls-hint">
-        Move: <kbd>WASD</kbd> · Cam: <kbd>Q</kbd>/<kbd>C</kbd> or Drag · Slash: <kbd>J</kbd> · Will: <kbd>K</kbd> · Talk: <kbd>E</kbd> · Ledger: <kbd>Tab</kbd>
+        <kbd>WASD</kbd> Move · <kbd>Shift</kbd> Sprint · <kbd>V</kbd> Steed · <kbd>Drag</kbd> Look · <kbd>J</kbd> Slash · <kbd>K</kbd> Will · <kbd>E</kbd> Talk · <kbd>Esc</kbd> Menu
       </div>
       <div id="touch-dpad" class="touch-dpad" aria-label="Directional Pad">
         <button data-dir="up" class="dpad-btn up">▲</button>
