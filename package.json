@@ -1,0 +1,14 @@
+{
+  "name": "crownward-3d",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Crownward: Ashen Realms — 3D morality & choice RPG PWA",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  }
+}
