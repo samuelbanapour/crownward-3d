@@ -1,6 +1,6 @@
 // Crownward: Ashen Realms — 3D Three.js Engine, Instanced 30x World, Combat, Safe Spots & Auto-Saves
 import * as THREE from "./vendor/three.module.js";
-import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } from "./textures3d.js";
+import { getSmoothTexture, getBumpTexture, createHeroMesh, createEntityMesh, renderPortrait } from "./textures3d.js";
 
 (() => {
   const SAVE_KEY = "crownward_3d_save_v1";
@@ -40,25 +40,28 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
   const btnContinue = document.getElementById("btn-continue-game");
   const btnMute = document.getElementById("btn-mute");
 
-  // Three.js Scene Setup
+  // Three.js Scene Setup (Smooth Antialiased PBR + Soft Shadows)
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x60a5fa);
-  scene.fog = new THREE.Fog(0x93c5fd, 18, 46);
+  scene.fog = new THREE.FogExp2(0x93c5fd, 0.024);
 
-  const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.1, 120);
-  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+  const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 140);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.BasicShadowMap;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
   container.appendChild(renderer.domElement);
 
-  const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.85);
+  const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.9);
   scene.add(hemiLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.15);
-  sunLight.position.set(16, 26, 12);
+  const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.3);
+  sunLight.position.set(16, 28, 12);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(1024, 1024);
+  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.bias = -0.0005;
   sunLight.shadow.camera.near = 2;
   sunLight.shadow.camera.far = 70;
   const sc = 24;
@@ -204,7 +207,7 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
   }
 
   function spawn3DParticles(wx, wy, wz, color, count = 10, speed = 2.4) {
-    const geo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+    const geo = new THREE.SphereGeometry(0.07, 8, 8);
     const mat = new THREE.MeshBasicMaterial({ color });
     for (let i = 0; i < count; i++) {
       const m = new THREE.Mesh(geo, mat);
@@ -349,16 +352,25 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
 
     const groundGeo = new THREE.BoxGeometry(1, 0.2, 1);
     const dummy = new THREE.Object3D();
+    const terrainBump = getBumpTexture("terrain");
 
     const groundTypes = ["grass", "grass2", "flower", "snowGrass", "marshGrass", "cobble", "dirt", "darkfloor", "water", "swampWater", "bridge", "boardwalk"];
     for (const gt of groundTypes) {
       const list = buckets[gt];
       if (!list || !list.length) continue;
-      const mat = new THREE.MeshStandardMaterial({ map: getPixelTexture(gt), roughness: 0.95 });
+      const isWater = gt === "water" || gt === "swampWater";
+      const mat = new THREE.MeshStandardMaterial({
+        map: getSmoothTexture(gt),
+        bumpMap: isWater ? null : terrainBump,
+        bumpScale: isWater ? 0 : 0.035,
+        roughness: isWater ? 0.14 : 0.88,
+        metalness: isWater ? 0.18 : 0.02
+      });
       const im = new THREE.InstancedMesh(groundGeo, mat, list.length);
       im.receiveShadow = true;
       list.forEach(([x, y, z], i) => {
         dummy.position.set(x, y - 0.1, z);
+        dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         im.setMatrixAt(i, dummy.matrix);
@@ -366,7 +378,7 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
       worldGroup.add(im);
     }
 
-    const placeInstanced = (key, geo, mat, yOff, sy = 1) => {
+    const placeInstanced = (key, geo, mat, yOff, sy = 1, rotY = 0) => {
       const list = buckets["obj_" + key];
       if (!list || !list.length) return;
       const im = new THREE.InstancedMesh(geo, mat, list.length);
@@ -374,6 +386,7 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
       im.receiveShadow = true;
       list.forEach(([x, , z], i) => {
         dummy.position.set(x, yOff, z);
+        dummy.rotation.set(0, rotY, 0);
         dummy.scale.set(1, sy, 1);
         dummy.updateMatrix();
         im.setMatrixAt(i, dummy.matrix);
@@ -381,42 +394,44 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
       worldGroup.add(im);
     };
 
-    // Trees & Rocks & Walls
-    placeInstanced("tree", new THREE.CylinderGeometry(0.14, 0.18, 0.7, 6), new THREE.MeshStandardMaterial({ color: 0x5c381f }), 0.35);
-    placeInstanced("tree", new THREE.ConeGeometry(0.55, 1.35, 6), new THREE.MeshStandardMaterial({ color: 0x22692e }), 1.25);
+    // Smooth Organic Trees, Sculpted Mountains, Pitched Roofs & Rounded Landmarks
+    placeInstanced("tree", new THREE.CylinderGeometry(0.11, 0.18, 0.85, 12), new THREE.MeshStandardMaterial({ color: 0x5c381f, roughness: 0.9 }), 0.42);
+    placeInstanced("tree", new THREE.IcosahedronGeometry(0.58, 2), new THREE.MeshStandardMaterial({ color: 0x276e34, roughness: 0.82 }), 1.28);
 
-    placeInstanced("pineTree", new THREE.CylinderGeometry(0.14, 0.18, 0.7, 6), new THREE.MeshStandardMaterial({ color: 0x4a2c16 }), 0.35);
-    placeInstanced("pineTree", new THREE.ConeGeometry(0.55, 1.45, 5), new THREE.MeshStandardMaterial({ color: 0xdbeafe }), 1.3);
+    placeInstanced("pineTree", new THREE.CylinderGeometry(0.11, 0.18, 0.75, 12), new THREE.MeshStandardMaterial({ color: 0x4a2c16, roughness: 0.9 }), 0.37);
+    placeInstanced("pineTree", new THREE.ConeGeometry(0.54, 1.0, 12), new THREE.MeshStandardMaterial({ color: 0x1e4d3a, roughness: 0.8 }), 1.05);
+    placeInstanced("pineTree", new THREE.ConeGeometry(0.42, 0.85, 12), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.75 }), 1.48);
 
-    placeInstanced("deadtree", new THREE.CylinderGeometry(0.1, 0.18, 1.5, 5), new THREE.MeshStandardMaterial({ color: 0x3f2e26 }), 0.75);
-    placeInstanced("mountainWall", new THREE.BoxGeometry(1, 2.2, 1), new THREE.MeshStandardMaterial({ color: 0x475569 }), 1.1);
-    placeInstanced("wall", new THREE.BoxGeometry(1, 1.6, 1), new THREE.MeshStandardMaterial({ map: getPixelTexture("wall") }), 0.8);
-    placeInstanced("door", new THREE.BoxGeometry(1, 1.6, 1), new THREE.MeshStandardMaterial({ color: 0x78350f }), 0.8);
-    placeInstanced("roof", new THREE.BoxGeometry(1, 0.85, 1), new THREE.MeshStandardMaterial({ map: getPixelTexture("roof") }), 1.9);
-    placeInstanced("roofBurned", new THREE.BoxGeometry(1, 0.55, 1), new THREE.MeshStandardMaterial({ map: getPixelTexture("roofBurned") }), 1.6);
-    placeInstanced("millWheel", new THREE.BoxGeometry(1, 1.7, 1), new THREE.MeshStandardMaterial({ color: 0x9a5d32 }), 0.85);
-    placeInstanced("millBurned", new THREE.BoxGeometry(1, 0.9, 1), new THREE.MeshStandardMaterial({ color: 0x292524 }), 0.45);
-    placeInstanced("pillar", new THREE.BoxGeometry(0.7, 2.5, 0.7), new THREE.MeshStandardMaterial({ color: 0x64748b }), 1.25);
-    placeInstanced("fence", new THREE.BoxGeometry(1, 0.55, 0.25), new THREE.MeshStandardMaterial({ color: 0x854d0e }), 0.28);
-    placeInstanced("barricade", new THREE.BoxGeometry(0.9, 0.9, 0.9), new THREE.MeshStandardMaterial({ color: 0x92400e }), 0.45);
-    placeInstanced("rock", new THREE.DodecahedronGeometry(0.45, 0), new THREE.MeshStandardMaterial({ color: 0x64748b }), 0.35);
-    placeInstanced("grave", new THREE.BoxGeometry(0.45, 0.75, 0.18), new THREE.MeshStandardMaterial({ color: 0x94a3b8 }), 0.38);
-    placeInstanced("mineEntrance", new THREE.BoxGeometry(1, 2.0, 1), new THREE.MeshStandardMaterial({ color: 0x0f172a }), 1.0);
-    placeInstanced("fountain", new THREE.CylinderGeometry(0.48, 0.52, 0.55, 8), new THREE.MeshStandardMaterial({ color: 0x38bdf8 }), 0.28);
-    placeInstanced("waystone", new THREE.CylinderGeometry(0.22, 0.32, 1.7, 6), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.5 }), 0.85);
-    placeInstanced("belltower", new THREE.BoxGeometry(0.85, 2.2, 0.85), new THREE.MeshStandardMaterial({ color: 0xfacc15 }), 1.1);
-    placeInstanced("beacon", new THREE.CylinderGeometry(0.35, 0.45, 0.9, 6), new THREE.MeshStandardMaterial({ color: 0x78350f }), 0.45);
-    placeInstanced("beaconLit", new THREE.CylinderGeometry(0.38, 0.45, 1.3, 6), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.8 }), 0.65);
-    placeInstanced("shrineNeutral", new THREE.BoxGeometry(0.65, 1.6, 0.65), new THREE.MeshStandardMaterial({ color: 0x94a3b8 }), 0.8);
-    placeInstanced("shrineGood", new THREE.BoxGeometry(0.65, 1.8, 0.65), new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xca8a04, emissiveIntensity: 0.6 }), 0.9);
-    placeInstanced("shrineEvil", new THREE.BoxGeometry(0.65, 1.8, 0.65), new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.7 }), 0.9);
-    placeInstanced("altar", new THREE.BoxGeometry(0.9, 1.2, 0.9), new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x6b21a8, emissiveIntensity: 0.6 }), 0.6);
-    placeInstanced("chest", new THREE.BoxGeometry(0.6, 0.45, 0.45), new THREE.MeshStandardMaterial({ color: 0xd97706 }), 0.23);
-    placeInstanced("crate", new THREE.BoxGeometry(0.65, 0.55, 0.65), new THREE.MeshStandardMaterial({ color: 0xb45309 }), 0.28);
-    placeInstanced("sign", new THREE.BoxGeometry(0.6, 0.75, 0.15), new THREE.MeshStandardMaterial({ color: 0xa16207 }), 0.38);
-    placeInstanced("campfire", new THREE.ConeGeometry(0.28, 0.65, 5), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.9 }), 0.32);
-    placeInstanced("herb", new THREE.OctahedronGeometry(0.24, 0), new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x06b6d4, emissiveIntensity: 0.8 }), 0.32);
-    placeInstanced("wisp", new THREE.OctahedronGeometry(0.25, 0), new THREE.MeshStandardMaterial({ color: 0xc084fc, emissive: 0x9333ea, emissiveIntensity: 0.9 }), 0.48);
+    placeInstanced("deadtree", new THREE.CylinderGeometry(0.08, 0.18, 1.55, 10), new THREE.MeshStandardMaterial({ color: 0x3f2e26, roughness: 0.95 }), 0.78);
+    placeInstanced("mountainWall", new THREE.DodecahedronGeometry(0.72, 1), new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9, bumpMap: terrainBump, bumpScale: 0.05 }), 0.95, 1.5);
+    placeInstanced("wall", new THREE.BoxGeometry(1, 1.55, 1), new THREE.MeshStandardMaterial({ map: getSmoothTexture("wall"), bumpMap: terrainBump, bumpScale: 0.03, roughness: 0.85 }), 0.78);
+    placeInstanced("door", new THREE.BoxGeometry(1, 1.55, 1), new THREE.MeshStandardMaterial({ color: 0x6b3512, roughness: 0.8 }), 0.78);
+    placeInstanced("roof", new THREE.ConeGeometry(0.76, 0.95, 4), new THREE.MeshStandardMaterial({ map: getSmoothTexture("roof"), roughness: 0.78 }), 2.02, 1, Math.PI / 4);
+    placeInstanced("roofBurned", new THREE.ConeGeometry(0.70, 0.65, 4), new THREE.MeshStandardMaterial({ map: getSmoothTexture("roofBurned"), roughness: 0.95 }), 1.80, 1, Math.PI / 4);
+    placeInstanced("millWheel", new THREE.CylinderGeometry(0.58, 0.58, 0.35, 16), new THREE.MeshStandardMaterial({ color: 0x9a5d32, roughness: 0.8 }), 0.88);
+    placeInstanced("millBurned", new THREE.CylinderGeometry(0.50, 0.52, 0.85, 12), new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.95 }), 0.42);
+    placeInstanced("pillar", new THREE.CylinderGeometry(0.32, 0.38, 2.6, 16), new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.8, bumpMap: terrainBump, bumpScale: 0.04 }), 1.3);
+    placeInstanced("fence", new THREE.CylinderGeometry(0.06, 0.07, 0.62, 10), new THREE.MeshStandardMaterial({ color: 0x854d0e, roughness: 0.85 }), 0.31);
+    placeInstanced("barricade", new THREE.ConeGeometry(0.45, 0.95, 8), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }), 0.48);
+    placeInstanced("rock", new THREE.DodecahedronGeometry(0.46, 1), new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.9, bumpMap: terrainBump, bumpScale: 0.04 }), 0.34);
+    placeInstanced("grave", new THREE.CylinderGeometry(0.22, 0.24, 0.78, 12), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 }), 0.39);
+    placeInstanced("mineEntrance", new THREE.CylinderGeometry(0.52, 0.56, 1.9, 12), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.95 }), 0.95);
+    placeInstanced("fountain", new THREE.CylinderGeometry(0.52, 0.58, 0.45, 24), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.4 }), 0.22);
+    placeInstanced("fountain", new THREE.SphereGeometry(0.28, 16, 12), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.35, roughness: 0.12 }), 0.55);
+    placeInstanced("waystone", new THREE.CylinderGeometry(0.18, 0.32, 1.75, 16), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.25 }), 0.88);
+    placeInstanced("belltower", new THREE.CylinderGeometry(0.36, 0.48, 2.2, 14), new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.55, roughness: 0.35 }), 1.1);
+    placeInstanced("beacon", new THREE.CylinderGeometry(0.35, 0.45, 0.9, 16), new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }), 0.45);
+    placeInstanced("beaconLit", new THREE.CylinderGeometry(0.38, 0.45, 1.25, 16), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.9, roughness: 0.3 }), 0.62);
+    placeInstanced("shrineNeutral", new THREE.CylinderGeometry(0.32, 0.40, 1.65, 16), new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.5 }), 0.82);
+    placeInstanced("shrineGood", new THREE.CylinderGeometry(0.32, 0.42, 1.85, 18), new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xd97706, emissiveIntensity: 0.65, roughness: 0.25 }), 0.92);
+    placeInstanced("shrineEvil", new THREE.CylinderGeometry(0.32, 0.42, 1.85, 18), new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.75, roughness: 0.3 }), 0.92);
+    placeInstanced("altar", new THREE.CylinderGeometry(0.50, 0.62, 1.1, 18), new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x6b21a8, emissiveIntensity: 0.65, roughness: 0.25 }), 0.55);
+    placeInstanced("chest", new THREE.CylinderGeometry(0.28, 0.32, 0.44, 14), new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.45, roughness: 0.4 }), 0.22);
+    placeInstanced("crate", new THREE.CylinderGeometry(0.32, 0.34, 0.54, 12), new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.75 }), 0.27);
+    placeInstanced("sign", new THREE.CylinderGeometry(0.06, 0.08, 0.8, 10), new THREE.MeshStandardMaterial({ color: 0x92400e }), 0.40);
+    placeInstanced("campfire", new THREE.SphereGeometry(0.24, 12, 10), new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 1.0, roughness: 0.3 }), 0.24);
+    placeInstanced("herb", new THREE.SphereGeometry(0.22, 14, 12), new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x06b6d4, emissiveIntensity: 0.85, roughness: 0.2 }), 0.30);
+    placeInstanced("wisp", new THREE.SphereGeometry(0.22, 14, 12), new THREE.MeshStandardMaterial({ color: 0xc084fc, emissive: 0x9333ea, emissiveIntensity: 0.95, roughness: 0.15 }), 0.50);
 
     // 3D Sanctuary Safe Spot Rings
     for (const s of World.getSafeSpots(state.mapId, state)) {
@@ -432,18 +447,18 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
 
   function makeMarkerSprite(char, colorHex) {
     const c = document.createElement("canvas");
-    c.width = 32;
-    c.height = 32;
+    c.width = 64;
+    c.height = 64;
     const ctx = c.getContext("2d");
-    ctx.font = "bold 26px monospace";
+    ctx.font = "bold 46px Georgia, serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "#000000";
-    ctx.fillText(char, 17, 17);
+    ctx.shadowColor = "rgba(0,0,0,0.85)";
+    ctx.shadowBlur = 8;
     ctx.fillStyle = colorHex;
-    ctx.fillText(char, 16, 16);
+    ctx.fillText(char, 32, 32);
     const tex = new THREE.CanvasTexture(c);
-    tex.magFilter = THREE.NearestFilter;
+    tex.magFilter = THREE.LinearFilter;
     return new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
   }
 
@@ -1081,17 +1096,23 @@ import { getPixelTexture, createHeroMesh, createEntityMesh, renderPortrait } fro
 
     for (const s of World.getSafeSpots(state.mapId, state)) {
       mctx.fillStyle = "#34d399";
-      mctx.fillRect(Math.round(s.x * sx) - 2, Math.round(s.y * sy) - 2, 4, 4);
+      mctx.beginPath();
+      mctx.arc(s.x * sx, s.y * sy, 3.2, 0, Math.PI * 2);
+      mctx.fill();
     }
     for (const n of npcs) {
       const qm = Story.getNPCQuestMarker(n, state);
       if (qm) {
         mctx.fillStyle = qm === "!" ? "#facc15" : "#38bdf8";
-        mctx.fillRect(Math.round(n.x * sx) - 1, Math.round(n.y * sy) - 1, 3, 3);
+        mctx.beginPath();
+        mctx.arc(n.x * sx, n.y * sy, 2.4, 0, Math.PI * 2);
+        mctx.fill();
       }
     }
     mctx.fillStyle = Math.floor(animTimer * 4) % 2 === 0 ? "#ffffff" : "#facc15";
-    mctx.fillRect(Math.round(state.px * sx) - 2, Math.round(state.py * sy) - 2, 4, 4);
+    mctx.beginPath();
+    mctx.arc(state.px * sx, state.py * sy, 3.5, 0, Math.PI * 2);
+    mctx.fill();
   }
 
   function loop(ts) {
